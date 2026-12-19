@@ -1,0 +1,19 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "message-outline"
+name = "Message Outline"
+version = "0.2.0"
+contract = "1.22"
+entry = "init.ts"
+description = "在右侧刻度上悬停预览提问和回复，点击跳转，滚轮浏览历史。拖动左边缘调宽，⇧⌘O 切换显隐。"
+authors = ["young-957"]
+license = "MIT"
+capabilities = []
+
+[[stores]]
+name = "visible"
+
+[[stores]]
+name = "width"
+
+[[stores]]
+name = "spacing"

@@ -1,0 +1,39 @@
+{
+  "name": "opencode-message-outline",
+  "version": "0.2.0",
+  "description": "Preview prompts and replies from a compact outline and jump to any turn in OpenCode Desktop V2.",
+  "license": "MIT",
+  "author": "young-957",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/young-957/opencode-message-outline.git"
+  },
+  "homepage": "https://github.com/young-957/opencode-message-outline#readme",
+  "bugs": "https://github.com/young-957/opencode-message-outline/issues",
+  "type": "module",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v2",
+    "opencode-desktop",
+    "navigation",
+    "outline"
+  ],
+  "exports": {
+    "./gui-experimental": "./plugin/plugin.toml"
+  },
+  "files": [
+    "plugin",
+    "message-outline-preview.png"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p plugin/tsconfig.json",
+    "test": "node --test test/history.test.mjs"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.4"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
