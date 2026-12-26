@@ -1,15 +1,15 @@
 {
-  "name": "opencode-message-outline",
+  "name": "opencode-message-outline-left",
+  "private": true,
   "version": "0.2.0",
   "description": "Preview prompts and replies from a compact outline and jump to any turn in OpenCode Desktop V2.",
   "license": "MIT",
   "author": "young-957",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/young-957/opencode-message-outline.git"
+    "url": "git+https://github.com/lblblong/opencode-message-outline.git"
   },
-  "homepage": "https://github.com/young-957/opencode-message-outline#readme",
-  "bugs": "https://github.com/young-957/opencode-message-outline/issues",
+  "homepage": "https://github.com/lblblong/opencode-message-outline#readme",
   "type": "module",
   "keywords": [
     "opencode",

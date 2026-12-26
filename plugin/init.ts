@@ -1,5 +1,6 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
+import { historyCache, indexRows } from "./cache"
 import { fromTimeline, readHistory, type Page, type Question } from "./history"
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
@@ -34,8 +35,12 @@ export default plugin.defineWindow((ctx) => {
   const Toast = ctx.GetService("Toast")
   const visible = Store.Value("visible", true)
   const width = Store.Value("width", 34)
+  const inset = Store.Value("inset", 264)
   const spacing = Store.Value("spacing", 15)
   const changed = ctx.CreateSignal()
+  const cache = historyCache()
+  const key = (s: Session) => JSON.stringify([s.serverId, s.id])
+  let generation = 0
 
   let route: Session | undefined
   let rows: Question[] = []
@@ -59,12 +64,8 @@ export default plugin.defineWindow((ctx) => {
 
   function update(items: Question[]) {
     if (items.length !== rows.length) start = undefined
+    anchors = indexRows(items, { rows, anchors }).anchors
     rows = items
-    anchors = new Map()
-    rows.forEach((row, i) => {
-      anchors.set(row.id, i)
-      for (const id of row.answers) anchors.set(id, i)
-    })
     changed.Fire()
   }
 
@@ -80,6 +81,7 @@ export default plugin.defineWindow((ctx) => {
       return
     }
     fetching = true
+    const token = generation
     request = task.spawn(async () => {
       try {
         const items = await readHistory(async (cursor, limit) => {
@@ -88,19 +90,20 @@ export default plugin.defineWindow((ctx) => {
           const response = await Server.RequestAsync<Page>("GET", path, undefined, { server: session.serverId })
           if (!response.ok || !response.json) throw new Error(`HTTP ${response.status}`)
           return response.json
-        }, loaded ? rows : [], () => route === session)
-        if (route !== session || !items) return
+        }, loaded ? rows : [], () => generation === token)
+        if (generation !== token || !items) return
         loaded = true
+        if (items === rows && !partial) return
         partial = false
         update(items)
       } catch (error) {
-        if (route !== session) return
+        if (generation !== token) return
         console.warn("Message Outline: history unavailable", String(error))
         partial = true
         if (!loaded) update(fromTimeline(Timeline.Turns(session.id)))
         changed.Fire()
       } finally {
-        if (route === session) {
+        if (generation === token) {
           fetching = false
           request = undefined
           if (pending) schedule()
@@ -119,6 +122,9 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function open(session?: Session) {
+    generation++
+    if (!visible.Get()) cache.clear()
+    else if (route && loaded) cache.put(key(route), { rows, anchors })
     route = undefined
     if (timer) task.cancel(timer)
     if (request) task.cancel(request)
@@ -127,8 +133,14 @@ export default plugin.defineWindow((ctx) => {
     drag = undefined
     hovered = -1
     route = session
-    follow()
-    update(session && visible.Get() ? fromTimeline(Timeline.Turns(session.id)) : [])
+    start = undefined
+    wheel = 0
+    const cached = session && visible.Get() && Server.IsLive() ? cache.take(key(session)) : undefined
+    loaded = !!cached
+    const index = cached ?? indexRows(session && visible.Get() ? fromTimeline(Timeline.Turns(session.id)) : [])
+    rows = index.rows
+    anchors = index.anchors
+    changed.Fire()
     if (session && Server.IsLive()) refresh()
   }
 
@@ -150,6 +162,7 @@ export default plugin.defineWindow((ctx) => {
   })
   visible.Changed.Connect(() => open(Sessions.Routed() ?? undefined))
   width.Changed.Connect(() => changed.Fire())
+  inset.Changed.Connect(() => changed.Fire())
   spacing.Changed.Connect(follow)
   open(Sessions.Routed() ?? undefined)
 
@@ -169,7 +182,8 @@ export default plugin.defineWindow((ctx) => {
       }),
     })
   }
-  slider("width", "导航条宽度", "也可以直接拖动导航条左边缘", width, 12, 64)
+  slider("inset", "左侧偏移", "按项目侧栏宽度调整，收起侧栏时可设为 8", inset, 0, 640)
+  slider("width", "导航条宽度", "也可以直接拖动导航条右边缘", width, 12, 64)
   slider("spacing", "刻度间距", "长会话可在刻度上滚动查看更早的提问", spacing, 10, 28)
 
   function resize(e: UiEvent) {
@@ -177,7 +191,7 @@ export default plugin.defineWindow((ctx) => {
     if (!drag) return
     if (e.cancelled) drag = undefined
     else {
-      drag.value = clamp(Math.round(drag.initial - (e.dx ?? 0)), 12, 64)
+      drag.value = clamp(Math.round(drag.initial + (e.dx ?? 0)), 12, 64)
       if (e.phase === "up") {
         width.Set(drag.value)
         drag = undefined
@@ -187,7 +201,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   ctx.AddSlot({
-    id: "minimap", at: "window.right",
+    id: "minimap", at: "window.overlay",
     render: (_view, props) => {
       changed.Version()
       if (!visible.Get() || Layout.Narrow() || !route || props.sessionId !== route.id) return null
@@ -213,7 +227,7 @@ export default plugin.defineWindow((ctx) => {
         const edge = (offset === 0 && first > 0) || (offset === count - 1 && first < lastStart)
         const length = Math.round(area * (over ? 0.83 : current ? 0.73 : edge ? 0.32 : 0.48))
         const hit = ui.row({
-          w: area, h: step, pr: Math.round(area * 0.14), align: "center", justify: "end",
+          w: area, h: step, pl: Math.round(area * 0.14), align: "center", justify: "start",
           cursor: "pointer", role: "button", label: `第 ${i + 1} 条提问，${item.title}`,
           onHover: e => {
             if (!e.entered && hovered !== offset) return
@@ -230,7 +244,7 @@ export default plugin.defineWindow((ctx) => {
           w: length, h: 2, radius: 1, fill: strong ? "text-strong" : "text-weak",
           opacity: over ? 1 : current ? 0.95 : edge ? 0.38 : 0.62,
         })])
-        return ui.tooltip({ key: `tick-${offset}`, w: area, h: step, side: "left", gap: grip + 6 }, [
+        return ui.tooltip({ key: `tick-${offset}`, w: area, h: step, side: "right", gap: grip + 6 }, [
           hit, preview(item, i, rows.length, partial),
         ])
       })
@@ -250,16 +264,19 @@ export default plugin.defineWindow((ctx) => {
         },
       }, [marks])
 
-      return ui.row({ w, h: "full", align: "center" }, [
-        ui.box({
-          key: "outline-resize", w: grip, h: "full", center: true, cursor: "col-resize",
-          onDrag: resize, hoverGroup: true, help: "拖动调整导航条宽度", helpSide: "left",
-        }, [ui.box({ w: 2, h: 46, radius: 1, fill: "text-weak", revealOnHover: !drag })]),
+      const h = height + (partial ? 20 : 0)
+      const top = Math.max(0, Math.round(((props.height ?? 700) - h) / 2))
+      const left = clamp(inset.Get(), 0, Math.max(0, (props.width ?? 1200) - w))
+      return ui.row({ pin: { left, top }, w, h, align: "center" }, [
         ui.col({ w: area, align: "center" }, [
           partial ? ui.box({ h: 20, w: area, center: true, cursor: "pointer", onPress: refresh,
-            help: "历史消息未完整加载，点击重试", helpSide: "left" }, [ui.text("↻", { color: "text-weak" })]) : null,
+            help: "历史消息未完整加载，点击重试", helpSide: "right" }, [ui.text("↻", { color: "text-weak" })]) : null,
           rows.length ? list : null,
         ]),
+        ui.box({
+          key: "outline-resize", w: grip, h, center: true, cursor: "col-resize",
+          onDrag: resize, hoverGroup: true, help: "拖动调整导航条宽度", helpSide: "right",
+        }, [ui.box({ w: 2, h: Math.min(46, h), radius: 1, fill: "text-weak", revealOnHover: !drag })]),
       ])
     },
   })

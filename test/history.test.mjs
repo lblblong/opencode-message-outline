@@ -1,11 +1,53 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fromTimeline, readHistory } from '../plugin/history.ts'
+import { historyCache, indexRows } from '../plugin/cache.ts'
 
 const active = () => true
 const user = (id, text, extra = {}) => ({ id, type: 'user', text, ...extra })
 const reply = (id, text) => ({ id, type: 'assistant', content: [{ type: 'text', text }] })
 const page = (data, next) => ({ data, cursor: { next } })
+
+test('10,000 messages: 250 cold pages, one warm page and no index rebuild', async () => {
+  const data = Array.from({ length: 5000 }, (_, i) => [reply(`a${i}`, 'ok'), user(`u${i}`, 'question')]).flat()
+  let calls = 0
+  const fetch = async (cursor = '0', limit) => {
+    calls++
+    const end = Number(cursor) + limit
+    return page(data.slice(Number(cursor), end), end < data.length ? String(end) : null)
+  }
+  const cache = historyCache()
+  const cold = indexRows(await readHistory(fetch, [], active))
+  assert.equal(calls, 250)
+  cache.put('s', cold)
+  const warm = cache.take('s')
+  calls = 0
+  assert.equal(await readHistory(fetch, warm.rows, active), cold.rows)
+  assert.equal(calls, 1)
+  assert.equal(warm.anchors.size, 10000)
+  data.splice(0, 1, user('next', 'more'), reply('updated', 'edited'))
+  const next = indexRows(await readHistory(fetch, warm.rows, active), warm)
+  assert.equal(next.anchors, cold.anchors)
+  assert.equal(next.anchors.has('a0'), false)
+  assert.equal(next.anchors.get('updated'), 4999)
+  assert.equal(next.anchors.get('next'), 5000)
+  assert.deepEqual(next.anchors, indexRows(next.rows).anchors)
+})
+
+test('evicts by recency and anchor budget, skips oversized histories and clears', () => {
+  const cache = historyCache(2, 3)
+  const entry = n => indexRows(Array.from({length:n}, (_,i) => ({id:String(i), answers:[]})))
+  cache.put('a', entry(1)); cache.put('b', entry(1))
+  cache.put('a', cache.take('a')); cache.put('c', entry(1))
+  assert.equal(cache.take('b'), undefined)
+  cache.put('big', entry(4))
+  assert.equal(cache.take('big'), undefined)
+  assert.ok(cache.take('a'))
+  cache.put('d', entry(3))
+  assert.equal(cache.take('c'), undefined)
+  cache.clear()
+  assert.equal(cache.take('d'), undefined)
+})
 
 test('groups replies across page boundaries and ignores hidden parts and duplicate IDs', async () => {
   const calls = []

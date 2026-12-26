@@ -73,13 +73,27 @@ export async function readHistory(
       seen.add(m.id)
       if (m.type === "assistant") {
         answers.push(m.id)
-        if (!reply) reply = compact((m.content ?? []).filter(c => c.type === "text").map(c => c.text).join(" "), 220)
+        if (!reply) {
+          let text = ""
+          for (const part of m.content ?? []) {
+            if (part.type !== "text" || !part.text) continue
+            text += (text ? " " : "") + part.text.slice(0, 2048 - text.length)
+            if (text.length >= 2048) break
+          }
+          reply = compact(text, 220)
+        }
       } else if (m.type === "user") {
         const item = question(m)
         item.answers = answers
         item.reply = reply
         questions.push(item)
-        if (m.id === newest) return previous.slice(0, -1).concat(questions.reverse())
+        if (m.id === newest) {
+          const old = previous[previous.length - 1]
+          if (questions.length === 1 && old.title === item.title && old.time === item.time &&
+              old.attachment === item.attachment && old.reply === reply && old.answers.length === answers.length &&
+              answers.every((id, i) => old.answers[i] === id)) return previous
+          return previous.slice(0, -1).concat(questions.reverse())
+        }
         answers = []
         reply = ""
       }
