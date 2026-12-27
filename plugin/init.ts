@@ -201,7 +201,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   ctx.AddSlot({
-    id: "minimap", at: "window.overlay",
+    id: "sidebar-follow-minimap", at: "window.overlay",
     render: (_view, props) => {
       changed.Version()
       if (!visible.Get() || Layout.Narrow() || !route || props.sessionId !== route.id) return null
@@ -266,7 +266,10 @@ export default plugin.defineWindow((ctx) => {
 
       const h = height + (partial ? 20 : 0)
       const top = Math.max(0, Math.round(((props.height ?? 700) - h) / 2))
-      const left = clamp(inset.Get(), 0, Math.max(0, (props.width ?? 1200) - w))
+      const layout = props as { navigationSidebarWidth?: number; sidebarOrigin?: number }
+      const origin = layout.navigationSidebarWidth ?? layout.sidebarOrigin
+      const offset = typeof origin === "number" ? origin + 8 : inset.Get()
+      const left = clamp(offset, 0, Math.max(0, (props.width ?? (offset + w)) - w))
       return ui.row({ pin: { left, top }, w, h, align: "center" }, [
         ui.col({ w: area, align: "center" }, [
           partial ? ui.box({ h: 20, w: area, center: true, cursor: "pointer", onPress: refresh,

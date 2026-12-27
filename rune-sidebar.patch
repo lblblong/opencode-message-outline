@@ -1,0 +1,35 @@
+diff --git a/apps/desktop/src/plugin_host/ui/slots.rs b/apps/desktop/src/plugin_host/ui/slots.rs
+index 1434b5b..baa766b 100644
+--- a/apps/desktop/src/plugin_host/ui/slots.rs
++++ b/apps/desktop/src/plugin_host/ui/slots.rs
+@@ -325,13 +325,27 @@ pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
+     let plugins = rune::Tracked::untracked(&app.plugins);
+     let (server, dir) = active_context(app);
+     let (srv, dir_ref, sid) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()), norm_opt_str(app.active_session_id()));
+-    let ph = hash_of(&(srv, dir_ref, sid));
+-    let props = || map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))]);
++    use crate::view::sidebar::{Resize, SIDEBAR_LIVE};
++    let shown = app.sidebar_shown_w();
++    let drag = match *app.gestures.sidebar_drag {
++        Resize::Dragging(from) if shown > 0.0 => Some(from),
++        _ => None,
++    };
++    // Native live_offset supplies the delta from the drag origin between view commits.
++    let origin = drag.unwrap_or(shown);
++    let ph = hash_of(&(srv, dir_ref, sid, origin.to_bits()));
++    let props = || map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid)),
++        ("sidebarOrigin", Data::Number(f64::from(origin)))]);
+     // Positioned full-window without `.hit()`, so pointer events pass through empty areas
+     // to window chrome underneath unless the plugin's own child takes input.
+     let layer = |i: usize, id: &str, built: El| {
+         let plugin_id = plugins.list[i].manifest.id.as_str();
+-        el().key(format!("plugin-window-overlay-{plugin_id}-{id}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(built)
++        let layer = el().key(format!("plugin-window-overlay-{plugin_id}-{id}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(built);
++        if id == "sidebar-follow-minimap" && drag.is_some() {
++            layer.live_offset(&app.kernel.slots.untracked(&SIDEBAR_LIVE).toggle_offset)
++        } else {
++            layer
++        }
+     };
+     let pairs = render_ordered_pairs(app, p, found, |id| format!("slot:window.overlay:{id}"), ph, props, layer);
+     pairs.into_iter().map(|(_, built)| built).collect()
