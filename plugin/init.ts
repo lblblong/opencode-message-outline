@@ -35,8 +35,8 @@ export default plugin.defineWindow((ctx) => {
   const Toast = ctx.GetService("Toast")
   const visible = Store.Value("visible", true)
   const width = Store.Value("width", 34)
-  const inset = Store.Value("inset", 264)
   const spacing = Store.Value("spacing", 15)
+  const maxHeight = Store.Value("maxHeight", 60)
   const changed = ctx.CreateSignal()
   const cache = historyCache()
   const key = (s: Session) => JSON.stringify([s.serverId, s.id])
@@ -52,18 +52,76 @@ export default plugin.defineWindow((ctx) => {
   let request: TaskHandle | undefined
   let timer: TaskHandle | undefined
   let start: number | undefined
-  let wheel = 0
+  const clockMs = ctx.GetService("System")
+  const app = ctx.GetService("App")
+  let frame: TaskHandle | undefined
+  let target = 0
+  let lastInput = 0
+  let lastFrame = 0
+  let velocity = 0
+  let previewTimer: TaskHandle | undefined
+  let previewId: string | undefined
   let hovered = -1
   let drag: { initial: number; value: number } | undefined
 
-  function follow() {
+  function hidePreview() {
+    if (previewTimer) task.cancel(previewTimer)
+    previewTimer = undefined
+    previewId = undefined
+  }
+
+  function schedulePreview() {
+    hidePreview()
+    const id = rows[hovered]?.id
+    if (!id || frame) return
+    previewTimer = task.delay(0.16, () => {
+      previewTimer = undefined
+      if (frame || rows[hovered]?.id !== id) return
+      previewId = id
+      changed.Fire()
+    })
+  }
+
+  function resetScroll() {
+    hidePreview()
+    velocity = 0
+    if (frame) task.cancel(frame)
+    frame = undefined
     start = undefined
-    wheel = 0
+  }
+
+  // Positions are fractional rows. Keep a single animation running across wheel events.
+  function advance() {
+    frame = undefined
+    if (start === undefined) return
+    const now = clockMs.Now()
+    const dt = clamp(now - lastFrame, 1, 48)
+    lastFrame = now
+    const settling = now - lastInput >= 100
+    if (settling) target = Math.round(target)
+    // Critically damped spring in rows/ms: preserve momentum across wheel events.
+    const rate = 0.022
+    const gap = start - target
+    const slope = velocity + rate * gap
+    const decay = Math.exp(-rate * dt)
+    start = target + (gap + slope * dt) * decay
+    velocity = (velocity - rate * slope * dt) * decay
+    if (Math.abs(target - start) < 0.02 && Math.abs(velocity) < 0.0005) {
+      start = target
+      velocity = 0
+    }
+    if (start !== target || !settling) frame = task.delay(1 / 60, advance)
+    else schedulePreview()
+    changed.Fire()
+  }
+
+  function follow() {
+    resetScroll()
     changed.Fire()
   }
 
   function update(items: Question[]) {
-    if (items.length !== rows.length) start = undefined
+    if (items.length !== rows.length) resetScroll()
     anchors = indexRows(items, { rows, anchors }).anchors
     rows = items
     changed.Fire()
@@ -133,8 +191,7 @@ export default plugin.defineWindow((ctx) => {
     drag = undefined
     hovered = -1
     route = session
-    start = undefined
-    wheel = 0
+    resetScroll()
     const cached = session && visible.Get() && Server.IsLive() ? cache.take(key(session)) : undefined
     loaded = !!cached
     const index = cached ?? indexRows(session && visible.Get() ? fromTimeline(Timeline.Turns(session.id)) : [])
@@ -162,8 +219,8 @@ export default plugin.defineWindow((ctx) => {
   })
   visible.Changed.Connect(() => open(Sessions.Routed() ?? undefined))
   width.Changed.Connect(() => changed.Fire())
-  inset.Changed.Connect(() => changed.Fire())
   spacing.Changed.Connect(follow)
+  maxHeight.Changed.Connect(follow)
   open(Sessions.Routed() ?? undefined)
 
   ctx.AddCommand({
@@ -182,16 +239,16 @@ export default plugin.defineWindow((ctx) => {
       }),
     })
   }
-  slider("inset", "左侧偏移", "按项目侧栏宽度调整，收起侧栏时可设为 8", inset, 0, 640)
-  slider("width", "导航条宽度", "也可以直接拖动导航条右边缘", width, 12, 64)
+  slider("width", "导航条宽度", "也可以直接拖动导航条左边缘", width, 12, 64)
   slider("spacing", "刻度间距", "长会话可在刻度上滚动查看更早的提问", spacing, 10, 28)
+  slider("maxHeight", "导航条最大高度（%）", "占窗口高度的百分比，默认 60%", maxHeight, 20, 85)
 
   function resize(e: UiEvent) {
     if (e.phase === "down") drag = { initial: width.Get(), value: width.Get() }
     if (!drag) return
     if (e.cancelled) drag = undefined
     else {
-      drag.value = clamp(Math.round(drag.initial + (e.dx ?? 0)), 12, 64)
+      drag.value = clamp(Math.round(drag.initial - (e.dx ?? 0)), 12, 64)
       if (e.phase === "up") {
         width.Set(drag.value)
         drag = undefined
@@ -212,71 +269,100 @@ export default plugin.defineWindow((ctx) => {
       const grip = w < 20 ? 4 : 6
       const area = w - grip
       const step = clamp(spacing.Get(), 10, 28)
-      const count = Math.min(rows.length, Math.max(1, Math.floor((props.height ?? 700) * 0.76 / step)))
+      const windowHeight = props.height ?? 700
+      const limit = windowHeight * clamp(maxHeight.Get(), 20, 85) / 100
+      const retryHeight = partial ? 20 : 0
+      const capacity = Math.floor((limit - retryHeight) / step)
+      if (capacity < (rows.length ? 1 : 0)) return null
+      const count = Math.min(rows.length, capacity)
       const lastStart = rows.length - count
-      const first = clamp(start ?? active - Math.floor(count / 2), 0, lastStart)
+      const position = clamp(start ?? active - Math.floor(count / 2), 0, lastStart)
+      const first = Math.floor(position)
+      const shift = (position - first) * step
       const height = count * step
 
       // Rune 2.6.4 caches ui.each / virtualList rows across tooltip activation. Build only
       // the visible ticks directly so the host receives fresh tooltip content on hover.
-      const ticks = rows.slice(first, first + count).map((item, offset) => {
+      const ticks = rows.slice(first, first + count + (shift > 0 ? 1 : 0)).map((item, offset) => {
         const i = first + offset
-        const over = hovered === offset
+        const over = hovered === i
         const current = active === i
         const strong = over || current
         const edge = (offset === 0 && first > 0) || (offset === count - 1 && first < lastStart)
-        const length = Math.round(area * (over ? 0.83 : current ? 0.73 : edge ? 0.32 : 0.48))
+        // A five-row radius keeps the wave local. Only the mark moves, never its hit target.
+        const distance = hovered < 0 ? 5 : Math.min(5, Math.abs(i - hovered))
+        const wave = (1 + Math.cos(Math.PI * distance / 5)) / 2
+        const length = Math.round(area * Math.max(current ? 0.68 : 0, 0.24 + 0.60 * wave))
         const hit = ui.row({
-          w: area, h: step, pl: Math.round(area * 0.14), align: "center", justify: "start",
+          w: area, h: step, pr: Math.round(area * 0.14), align: "center", justify: "end",
           cursor: "pointer", role: "button", label: `第 ${i + 1} 条提问，${item.title}`,
           onHover: e => {
-            if (!e.entered && hovered !== offset) return
-            hovered = e.entered ? offset : -1
+            if (!e.entered && hovered !== i) return
+            const next = e.entered ? i : -1
+            if (next === hovered) return
+            hovered = next
+            schedulePreview()
             changed.Fire()
           },
           onPress: () => {
-            start = first
+            resetScroll()
+            start = Math.round(position)
             if (route?.id === sid && !Timeline.ScrollToMessage(sid, item.id, { highlight: true })) {
               Toast.Show({ title: "暂时无法定位这条消息" })
             }
           },
         }, [ui.box({
+          key: `outline-mark-${i}`, layout: true,
           w: length, h: 2, radius: 1, fill: strong ? "text-strong" : "text-weak",
-          opacity: over ? 1 : current ? 0.95 : edge ? 0.38 : 0.62,
+          opacity: over ? 1 : current ? 0.95 : (edge ? 0.28 : 0.48) + 0.35 * wave,
         })])
-        return ui.tooltip({ key: `tick-${offset}`, w: area, h: step, side: "right", gap: grip + 6 }, [
-          hit, preview(item, i, rows.length, partial),
+        const show = over && previewId === item.id
+        return ui.tooltip({ key: `tick-${i}`, w: area, h: step, side: "left", gap: grip + 6, disabled: !show, open: show }, [
+          hit, show ? preview(item, i, rows.length, partial) : ui.box({}),
         ])
       })
 
-      const marks = ui.col({ w: area, h: height }, ticks)
-      const list = lastStart === 0 ? marks : ui.canvas({
+      const marks = ui.col({ w: area, h: ticks.length * step, pin: { top: -shift, left: 0 } }, ticks)
+      const viewport = ui.box({ w: area, h: height, clip: true }, [marks])
+      const list = lastStart === 0 ? viewport : ui.canvas({
         w: area, h: height, shapes: [],
         onScroll: e => {
-          wheel -= e.dy ?? 0
-          const delta = Math.trunc(wheel / step)
-          if (!delta) return
-          wheel -= delta * step
-          const next = clamp((start ?? first) + delta, 0, lastStart)
-          if (next === start) return
-          start = next
-          changed.Fire()
+          if (!e.dy) return
+          const base = frame ? target : clamp(start ?? position, 0, lastStart)
+          target = clamp(base - e.dy * 0.65 / step, 0, lastStart)
+          if (target === base) return
+          lastInput = clockMs.Now()
+          if (app.ReducedMotion()) {
+            resetScroll()
+            start = target
+            schedulePreview()
+            changed.Fire()
+          } else if (!frame) {
+            hidePreview()
+            start = base
+            lastFrame = lastInput
+            frame = task.delay(1 / 60, advance)
+            changed.Fire()
+          }
         },
-      }, [marks])
+      }, [viewport])
 
-      const h = height + (partial ? 20 : 0)
-      const top = Math.max(0, Math.round(((props.height ?? 700) - h) / 2))
-      const left = clamp(inset.Get(), 0, Math.max(0, (props.width ?? 1200) - w))
-      return ui.row({ pin: { left, top }, w, h, align: "center" }, [
-        ui.col({ w: area, align: "center" }, [
-          partial ? ui.box({ h: 20, w: area, center: true, cursor: "pointer", onPress: refresh,
-            help: "历史消息未完整加载，点击重试", helpSide: "right" }, [ui.text("↻", { color: "text-weak" })]) : null,
-          rows.length ? list : null,
-        ]),
+      const h = height + retryHeight
+      const top = Math.round((windowHeight - h) / 2)
+      // SideWidth returns the potential open width even when the panel is closed.
+      const side = Layout.RegionOpen(sid) ? Layout.SideWidth() : 0
+      // Desktop row inset, scrollbar clearance, and the divider beside an open panel.
+      const right = 8 + 12 + (side > 0 ? side + 8 : 0)
+      return ui.row({ pin: { right, top }, w, h, align: "center" }, [
         ui.box({
           key: "outline-resize", w: grip, h, center: true, cursor: "col-resize",
-          onDrag: resize, hoverGroup: true, help: "拖动调整导航条宽度", helpSide: "right",
+          onDrag: resize, hoverGroup: true, help: "拖动调整导航条宽度", helpSide: "left",
         }, [ui.box({ w: 2, h: Math.min(46, h), radius: 1, fill: "text-weak", revealOnHover: !drag })]),
+        ui.col({ w: area, align: "center" }, [
+          partial ? ui.box({ h: retryHeight, w: area, center: true, cursor: "pointer", onPress: refresh,
+            help: "历史消息未完整加载，点击重试", helpSide: "left" }, [ui.text("↻", { color: "text-weak" })]) : null,
+          rows.length ? list : null,
+        ]),
       ])
     },
   })

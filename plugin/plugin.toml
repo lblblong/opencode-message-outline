@@ -1,10 +1,10 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "message-outline-left"
-name = "Message Outline Left"
+name = "Message Outline"
 version = "0.2.0"
 contract = "1.22"
 entry = "init.ts"
-description = "左侧提问刻度，悬停预览问答，点击跳转。可在设置调整左侧偏移。"
+description = "会话内右侧提问刻度，自动避开右侧面板。悬停预览问答，点击跳转。"
 authors = ["young-957"]
 license = "MIT"
 capabilities = []
@@ -19,4 +19,4 @@ name = "width"
 name = "spacing"
 
 [[stores]]
-name = "inset"
+name = "maxHeight"
