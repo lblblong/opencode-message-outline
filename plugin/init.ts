@@ -307,7 +307,7 @@ export default plugin.defineWindow((ctx) => {
           onPress: () => {
             resetScroll()
             start = Math.round(position)
-            if (route?.id === sid && !Timeline.ScrollToMessage(sid, item.id, { highlight: true })) {
+            if (route?.id === sid && !Timeline.ScrollToMessage(sid, item.id)) {
               Toast.Show({ title: "暂时无法定位这条消息" })
             }
           },
